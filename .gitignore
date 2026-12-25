@@ -1,0 +1,16 @@
+# Virtual environments
+.venv/
+venv/
+
+# Python caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local runtime database (auto-seeded on startup)
+data/*.db
+
+# IDE / OS
+.vscode/
+.DS_Store
+Thumbs.db
