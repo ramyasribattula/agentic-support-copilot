@@ -2,6 +2,7 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
+import os
 from pathlib import Path
 import re
 import sqlite3
@@ -10,6 +11,7 @@ import uuid
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DB_PATH = PROJECT_ROOT / "data" / "support.db"
+_INITIALIZED_PATHS: set[Path] = set()
 
 MOCK_ORDERS: list[tuple[str, str, str, float, str, Optional[str], int]] = [
     (
@@ -86,20 +88,36 @@ POLICY_FAQS: dict[str, dict[str, Any]] = {
 }
 
 
+def _resolve_db_path(db_path: Optional[Path] = None) -> Path:
+    """Resolve the active SQLite DB path (explicit arg > SUPPORT_DB_PATH env > default DB_PATH)."""
+    if db_path is not None:
+        return Path(db_path).resolve()
+    env_path = os.getenv("SUPPORT_DB_PATH")
+    if env_path:
+        return Path(env_path).resolve()
+    return DB_PATH.resolve()
+
+
 @contextmanager
-def _get_connection(db_path: Path = DB_PATH) -> Iterator[sqlite3.Connection]:
-    """Open a SQLite connection and guarantee it is closed on exit (Windows-safe)."""
-    conn = sqlite3.connect(db_path)
+def _get_connection(db_path: Optional[Path] = None) -> Iterator[sqlite3.Connection]:
+    """Open a SQLite connection with WAL mode and busy timeout, closing cleanly on exit."""
+    resolved = _resolve_db_path(db_path)
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(resolved, timeout=10.0)
     try:
+        conn.execute("PRAGMA journal_mode=WAL")
         yield conn
     finally:
         conn.close()
 
 
-def init_db(db_path: Path = DB_PATH) -> None:
-    """Create orders and traces tables and seed mock orders ORD-101 to ORD-104."""
-    db_path.parent.mkdir(parents=True, exist_ok=True)
-    with _get_connection(db_path) as conn:
+def init_db(db_path: Optional[Path] = None, *, force: bool = False) -> None:
+    """Create orders and traces tables and seed mock orders ORD-101 to ORD-104 (once per DB path)."""
+    resolved = _resolve_db_path(db_path)
+    if not force and resolved in _INITIALIZED_PATHS and resolved.exists():
+        return
+    resolved.parent.mkdir(parents=True, exist_ok=True)
+    with _get_connection(resolved) as conn:
         conn.execute(
             """
             CREATE TABLE IF NOT EXISTS orders (
@@ -146,6 +164,7 @@ def init_db(db_path: Path = DB_PATH) -> None:
             MOCK_ORDERS,
         )
         conn.commit()
+    _INITIALIZED_PATHS.add(resolved)
 
 
 def _normalize_order_id(order_id: str) -> str:
@@ -157,8 +176,9 @@ def _normalize_order_id(order_id: str) -> str:
     return cleaned.upper()
 
 
-def get_order(order_id: str, db_path: Path = DB_PATH) -> Optional[dict[str, Any]]:
+def get_order(order_id: str, db_path: Optional[Path] = None) -> Optional[dict[str, Any]]:
     """Fetch a single order record by order_id (case- and format-insensitive)."""
+    init_db(db_path)
     normalized_id = _normalize_order_id(order_id)
     with _get_connection(db_path) as conn:
         conn.row_factory = sqlite3.Row
@@ -199,7 +219,7 @@ def log_trace(
     latency_ms: float,
     final_response: str,
     critique_passed: bool = True,
-    db_path: Path = DB_PATH,
+    db_path: Optional[Path] = None,
 ) -> str:
     """Insert an execution trace row into SQLite and return its trace_id."""
     init_db(db_path)
@@ -242,7 +262,7 @@ def log_trace(
     return trace_id
 
 
-def get_recent_traces(limit: int = 20, db_path: Path = DB_PATH) -> list[dict[str, Any]]:
+def get_recent_traces(limit: int = 20, db_path: Optional[Path] = None) -> list[dict[str, Any]]:
     """Fetch the most recent execution traces from SQLite."""
     init_db(db_path)
     with _get_connection(db_path) as conn:

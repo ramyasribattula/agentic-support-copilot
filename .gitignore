@@ -7,8 +7,11 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 
-# Local runtime database (auto-seeded on startup)
+# Local runtime database & generated eval output
 data/*.db
+data/*.db-wal
+data/*.db-shm
+eval/last_results.json
 
 # IDE / OS
 .vscode/

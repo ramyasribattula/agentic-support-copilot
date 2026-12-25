@@ -1,7 +1,7 @@
 """Shared state and structured output schemas for the Support Copilot graph."""
 
 from typing import Any, Literal, Optional, TypedDict
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 IntentType = Literal[
     "order_lookup",
@@ -34,7 +34,7 @@ class RouteDecision(BaseModel):
 
 
 class SupportState(TypedDict, total=False):
-    """State passed between nodes in the 3-node LangGraph workflow."""
+    """State passed between nodes in the 4-node self-corrective LangGraph workflow."""
 
     user_query: str
     intent: IntentType
@@ -54,6 +54,14 @@ class ChatRequest(BaseModel):
     """Request payload for POST /chat."""
 
     query: str = Field(..., min_length=1, max_length=1000)
+
+    @field_validator("query")
+    @classmethod
+    def strip_and_validate_non_empty(cls, value: str) -> str:
+        cleaned = value.strip()
+        if not cleaned:
+            raise ValueError("Query must not be empty or whitespace-only.")
+        return cleaned
 
 
 class ChatResponse(BaseModel):

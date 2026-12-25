@@ -18,11 +18,11 @@ Build a production-style, **100% local** customer support copilot using **LangGr
   - `orders` table (mock orders `ORD-101` to `ORD-104`)
   - `traces` table (Day 2: per-request observability logs with latency, intent, retries, escalation flag)
 - **Deterministic Guardrails (never prompt-only):**
-  1. **Order ID extraction:** Regex fallback `\bORD-\d+\b` (case-insensitive) always rescues missed or malformed IDs from the router LLM.
+  1. **Order ID extraction & grounding:** Flexible regex `(?:\bord(?:er)?\s*[-_#]?\s*(\d+)\b|(?<!\w)#(\d+)\b)` normalizes inputs like `ord102`, `order #102`, `#102` to `ORD-102` and rejects LLM-hallucinated IDs whose digits do not appear in the user query.
   2. **Structured routing:** Pydantic `RouteDecision` via `with_structured_output()`, backed by a deterministic keyword fallback on schema/LLM failure.
   3. **Out-of-scope refusal:** `out_of_scope` queries are refused deterministically in Python without invoking the responder LLM.
-  4. **Refund escalation threshold:** `amount_inr > 3000.0` (₹3,000) is enforced in Python inside `responder_node` to set `escalate_to_human = True`.
-  5. **Self-correction cap (Day 2):** Critic/verifier node triggers at most `MAX_RETRIES = 1` regeneration to prevent infinite loops on small local models.
+  4. **Return eligibility & ₹3,000 refund escalation:** `return_eligible == False` blocks refund approval/escalation for cancelled or in-transit orders; eligible refunds with `amount_inr > 3000.0` (₹3,000) deterministically set `escalate_to_human = True`.
+  5. **Self-correction cap:** `critic_node` verifies factual grounding (order IDs and ₹ amounts against `order_record`), checks for contradictory approval phrasing, `[Placeholder]` text, and email-header drift, triggering at most `MAX_RETRIES = 1` regeneration.
 
 ---
 
@@ -32,23 +32,25 @@ Build a production-style, **100% local** customer support copilot using **LangGr
 support-copilot/
 ├── SPEC.md                     # This specification (source of truth)
 ├── README.md                   # Architecture diagram, setup, eval results (Day 4)
-├── requirements.txt            # Pinned runtime & dev dependencies
-├── Dockerfile                  # Minimal container image for FastAPI app (Day 4)
+├── requirements.txt            # Pinned runtime dependencies
+├── pytest.ini                  # Pytest pythonpath configuration
+├── Dockerfile                  # Minimal non-root container image for FastAPI app
 ├── .github/
 │   └── workflows/
-│       └── ci.yml              # Syntax check, mocked unit tests, Docker build (Day 4)
+│       └── ci.yml              # Syntax check, mocked unit tests, Docker build
 ├── data/
-│   └── support.db              # Auto-created SQLite DB (orders + traces)
+│   └── support.db              # Auto-created SQLite DB (orders + traces, WAL mode)
 ├── app/
 │   ├── __init__.py
 │   ├── state.py                # SupportState TypedDict & Pydantic schemas
 │   ├── db.py                   # SQLite orders/traces access & policy FAQ store
-│   ├── graph.py                # LangGraph workflow & CLI smoke tests
-│   └── api.py                  # FastAPI server (Day 2)
+│   ├── graph.py                # 4-node LangGraph workflow & CLI smoke tests
+│   ├── main.py                 # FastAPI server (/health, /chat, /traces, /orders, /)
+│   └── ui.html                 # Built-in interactive Chat + Live Trace Dashboard
 ├── eval/
-│   └── test_cases.py           # 10-scenario eval harness with metrics table (Day 3)
+│   └── test_cases.py           # 15-scenario eval harness with grounding & injection checks
 └── tests/
-    └── test_graph.py           # Deterministic unit tests with mocked LLM (Day 3/4)
+    └── test_graph.py           # Deterministic offline unit tests with mocked LLM
 ```
 
 ---
@@ -96,14 +98,15 @@ class SupportState(TypedDict, total=False):
     critique_feedback: Optional[str]
 ```
 
-### 5.2 FastAPI Routes (`app/api.py`, Day 2)
+### 5.2 FastAPI Routes (`app/main.py`)
 
 | Method | Path | Request / Query | Response Schema |
 | --- | --- | --- | --- |
+| `GET` | `/` | — | Interactive HTML Chat + Live Trace Dashboard |
 | `GET` | `/health` | — | `{"status": "ok", "model": "qwen2.5:3b"}` |
 | `POST` | `/chat` | `{"query": str}` | `ChatResponse` |
 | `GET` | `/traces` | `?limit=20` | `list[TraceRecord]` |
-| `GET` | `/orders/{order_id}` | Path param `ORD-XXX` | Order record JSON or `404` |
+| `GET` | `/orders/{order_id}` | Path param (e.g. `ORD-102`, `ord102`, `102`) | Order record JSON or `404` |
 
 ```python
 class ChatRequest(BaseModel):
@@ -133,12 +136,12 @@ class ChatResponse(BaseModel):
 - **Files:** `app/__init__.py`, `app/state.py`, `app/db.py`, `app/graph.py`
 - **Acceptance:** `python -m app.graph` runs all 4 smoke tests cleanly against local Ollama `qwen2.5:3b`, with `ORD-102` setting `escalate_to_human=True` and out-of-scope deterministically refused.
 
-### Day 2 — Self-Correction, Trace Logging & FastAPI
-- **Files:** Update `app/state.py`, `app/db.py`, `app/graph.py`; add `app/api.py`, `requirements.txt`
+### Day 2 — Self-Correction, Trace Logging & FastAPI ✅
+- **Files:** Update `app/state.py`, `app/db.py`, `app/graph.py`; add `app/main.py`, `app/ui.html`, `requirements.txt`
 - **Acceptance:**
-  - `critic_node` catches `[Placeholder]` / email-header drift or missing escalation notices and triggers at most 1 retry.
+  - `critic_node` catches `[Placeholder]` / email-header drift, hallucinated order IDs/amounts, or contradictory escalation text and triggers at most 1 retry.
   - Every `POST /chat` request logs a row to SQLite `traces`.
-  - `uvicorn app.api:app --reload` serves `/health`, `/chat`, `/traces`, and `/orders/{order_id}` cleanly.
+  - `uvicorn app.main:app --reload` serves `/`, `/health`, `/chat`, `/traces`, and `/orders/{order_id}` cleanly.
 
 ### Day 3 — Evaluation Suite & Unit Tests
 - **Files:** `eval/test_cases.py`, `tests/test_graph.py`
