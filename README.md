@@ -1,3 +1,4 @@
+![CI](https://github.com/ramyasribattula/agentic-support-copilot/actions/workflows/ci.yml/badge.svg)
 # Self-Corrective Agentic Support Copilot
 
 A **100% local**, zero-paid-API e-commerce customer support copilot built with **LangGraph**, **Ollama (`qwen2.5:3b`)**, **Pydantic**, **SQLite**, and **FastAPI**.
